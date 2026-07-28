@@ -1,5 +1,6 @@
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AgentUIMessage } from "@phoenix/agent/chat/types";
@@ -118,64 +119,66 @@ function renderChatView(
 ) {
   act(() => {
     root.render(
-      <ThemeProvider themeMode="light" disableBodyTheme>
-        <AgentProvider
-          agentsConfig={{
-            collectorEndpoint: null,
-            assistantProjectName: "assistant_agent",
-            forceTracing: false,
-            webAccessEnabled: false,
-            assistantEnabled: true,
-            allowLocalTraces: true,
-            allowRemoteExport: false,
-            sessionRetentionMaxIdleDays: 30,
-            sessionRetentionMaxCountPerUser: null,
-          }}
-          observability={{
-            storeLocalTraces: true,
-            exportRemoteTraces: false,
-            attachUserId: false,
-            acknowledgedTraceConsent: {
+      <MemoryRouter>
+        <ThemeProvider themeMode="light" disableBodyTheme>
+          <AgentProvider
+            agentsConfig={{
+              collectorEndpoint: null,
+              assistantProjectName: "assistant_agent",
+              forceTracing: false,
+              webAccessEnabled: false,
+              assistantEnabled: true,
               allowLocalTraces: true,
               allowRemoteExport: false,
-            },
-          }}
-          capabilities={{
-            "graphql.mutations": false,
-            "subagents.enabled": false,
-            "web.access": false,
-          }}
-          {...(initialDraftInputBySessionId
-            ? { draftInputBySessionId: initialDraftInputBySessionId }
-            : {})}
-          {...(isDraftSessionTemporary != null
-            ? { isDraftSessionTemporary }
-            : {})}
-        >
-          <ChatView
-            key={chatKey ?? sessionId ?? "no-session"}
-            sessionId={sessionId}
-            messages={chatMessages}
-            sendMessage={sendMessage}
-            stop={async () => undefined}
-            status={status}
-            error={error}
-            pendingElicitation={null}
-            handleElicitationSubmit={vi.fn()}
-            handleElicitationCancel={vi.fn()}
-            compactSession={compactSession}
-            isCompacting={isCompacting}
-            compactionStatus={compactionStatus}
-            operationError={operationError}
-            clearOperationError={clearOperationError}
-            rewindToMessage={rewindToMessage}
-            forkFromMessage={forkFromMessage}
-            modelMenuValue={{ provider: "ANTHROPIC", modelName: "claude" }}
-            onModelChange={vi.fn()}
-            autoFocusInput={autoFocusInput}
-          />
-        </AgentProvider>
-      </ThemeProvider>
+              sessionRetentionMaxIdleDays: 30,
+              sessionRetentionMaxCountPerUser: null,
+            }}
+            observability={{
+              storeLocalTraces: true,
+              exportRemoteTraces: false,
+              attachUserId: false,
+              acknowledgedTraceConsent: {
+                allowLocalTraces: true,
+                allowRemoteExport: false,
+              },
+            }}
+            capabilities={{
+              "graphql.mutations": false,
+              "subagents.enabled": false,
+              "web.access": false,
+            }}
+            {...(initialDraftInputBySessionId
+              ? { draftInputBySessionId: initialDraftInputBySessionId }
+              : {})}
+            {...(isDraftSessionTemporary != null
+              ? { isDraftSessionTemporary }
+              : {})}
+          >
+            <ChatView
+              key={chatKey ?? sessionId ?? "no-session"}
+              sessionId={sessionId}
+              messages={chatMessages}
+              sendMessage={sendMessage}
+              stop={async () => undefined}
+              status={status}
+              error={error}
+              pendingElicitation={null}
+              handleElicitationSubmit={vi.fn()}
+              handleElicitationCancel={vi.fn()}
+              compactSession={compactSession}
+              isCompacting={isCompacting}
+              compactionStatus={compactionStatus}
+              operationError={operationError}
+              clearOperationError={clearOperationError}
+              rewindToMessage={rewindToMessage}
+              forkFromMessage={forkFromMessage}
+              modelMenuValue={{ provider: "ANTHROPIC", modelName: "claude" }}
+              onModelChange={vi.fn()}
+              autoFocusInput={autoFocusInput}
+            />
+          </AgentProvider>
+        </ThemeProvider>
+      </MemoryRouter>
     );
   });
 }
@@ -556,6 +559,33 @@ describe("ChatView", () => {
     expect(sendMessage).toHaveBeenCalledWith({ text: "What happened?" });
     expect(container.textContent).toContain("Show technical details");
     expect(container.textContent).toContain("provider unavailable");
+  });
+
+  it("surfaces API key errors with remediation guidance and a settings link", () => {
+    renderChatView(root, {
+      chatMessages: messages,
+      error: new Error(
+        "The model provider rejected the request because the API key is " +
+          "missing, invalid, or misconfigured. Add a valid API key for the " +
+          "selected model in Settings, then try again.\n\n" +
+          "Provider error: 401 Unauthorized"
+      ),
+      status: "error",
+      rewindToMessage: vi.fn(),
+      forkFromMessage: vi.fn(),
+    });
+
+    expect(container.textContent).toContain(
+      "The model provider rejected your API key."
+    );
+    expect(container.textContent).toContain(
+      "Add a valid key in AI provider settings"
+    );
+    const settingsLink = Array.from(container.querySelectorAll("a")).find(
+      (anchor) => anchor.textContent === "Open AI provider settings"
+    );
+    expect(settingsLink).not.toBeUndefined();
+    expect(settingsLink?.getAttribute("href")).toBe("/settings/providers");
   });
 
   it("shows interrupted recovery when history ends on a user message", () => {
