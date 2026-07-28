@@ -20,10 +20,12 @@ from pydantic_ai.ui.vercel_ai.response_types import (
     TextDeltaChunk,
     TextEndChunk,
     TextStartChunk,
+    ToolApprovalRequestChunk,
     ToolInputAvailableChunk,
     ToolInputDeltaChunk,
     ToolInputStartChunk,
     ToolOutputAvailableChunk,
+    ToolOutputDeniedChunk,
 )
 
 from phoenix.db.types.data_stream_protocol import (
@@ -34,12 +36,13 @@ from phoenix.db.types.data_stream_protocol import (
     SourceUrlUIPart,
     StepStartUIPart,
     TextUIPart,
+    ToolApprovalRequestedPart,
     ToolOutputAvailablePart,
+    ToolOutputDeniedPart,
     UIMessage,
 )
-from phoenix.server.agents.data_stream_protocol import (
-    accumulate_ui_message_chunks_to_ui_messages,
-)
+from phoenix.server.agents.ui_message_stream import iter_chunks_with_error_parts
+from phoenix.server.agents.vercel_ui_message_stream import read_ui_message_stream
 
 
 async def _iter_chunks(chunks: Sequence[BaseChunk]) -> AsyncIterator[BaseChunk]:
@@ -48,10 +51,7 @@ async def _iter_chunks(chunks: Sequence[BaseChunk]) -> AsyncIterator[BaseChunk]:
 
 
 async def _collect_messages(chunks: Sequence[BaseChunk]) -> list[UIMessage]:
-    return [
-        message
-        async for message in accumulate_ui_message_chunks_to_ui_messages(_iter_chunks(chunks))
-    ]
+    return [message async for message in read_ui_message_stream(stream=_iter_chunks(chunks))]
 
 
 async def _collect_messages_with_initial(
@@ -61,14 +61,14 @@ async def _collect_messages_with_initial(
 ) -> list[UIMessage]:
     return [
         message
-        async for message in accumulate_ui_message_chunks_to_ui_messages(
-            _iter_chunks(chunks),
-            initial_message=initial_message,
+        async for message in read_ui_message_stream(
+            stream=_iter_chunks(chunks),
+            message=initial_message,
         )
     ]
 
 
-class TestAccumulateUIMessageChunksToUIMessages:
+class TestReadUIMessageStream:
     async def test_mints_a_unique_uuid_without_a_start_chunk(self) -> None:
         first = await _collect_messages([TextStartChunk(id="text-1")])
         second = await _collect_messages([TextStartChunk(id="text-2")])
@@ -195,7 +195,45 @@ class TestAccumulateUIMessageChunksToUIMessages:
         assert tool_part.output == {"rows": 3}
         assert tool_part.preliminary is True
 
-    async def test_accumulates_data_source_file_and_error_chunks(self) -> None:
+    async def test_accumulates_sdk_v7_tool_approval_and_denial_parts(self) -> None:
+        messages = await _collect_messages(
+            [
+                ToolInputAvailableChunk(
+                    tool_call_id="tool-call-1",
+                    tool_name="lookup",
+                    input={"query": "latency"},
+                    provider_executed=True,
+                    provider_metadata={"provider": {"call": "lookup"}},
+                ),
+                ToolApprovalRequestChunk(
+                    approval_id="approval-1",
+                    tool_call_id="tool-call-1",
+                ),
+                ToolOutputDeniedChunk(tool_call_id="tool-call-1"),
+            ]
+        )
+
+        approval_part = messages[-2].parts[0]
+        assert isinstance(approval_part, ToolApprovalRequestedPart)
+        assert approval_part.type == "tool-lookup"
+        assert approval_part.input == {"query": "latency"}
+        assert approval_part.provider_executed is True
+        assert approval_part.call_provider_metadata == {
+            "provider": {"call": "lookup"},
+        }
+        assert approval_part.approval is not None
+        assert approval_part.approval.id == "approval-1"
+
+        denied_part = messages[-1].parts[0]
+        assert isinstance(denied_part, ToolOutputDeniedPart)
+        assert denied_part.type == "tool-lookup"
+        assert denied_part.input == {"query": "latency"}
+        assert denied_part.provider_executed is True
+        assert denied_part.call_provider_metadata == {
+            "provider": {"call": "lookup"},
+        }
+
+    async def test_accumulates_data_source_and_file_chunks(self) -> None:
         messages = await _collect_messages(
             [
                 DataChunk(type="data-status", data="working", transient=True),
@@ -212,11 +250,10 @@ class TestAccumulateUIMessageChunksToUIMessages:
                     filename="document.txt",
                 ),
                 FileChunk(url="data:text/plain;base64,aGk=", media_type="text/plain"),
-                ErrorChunk(error_text="subagent failed"),
             ]
         )
 
-        data_part, source_url_part, source_document_part, file_part, error_part = messages[-1].parts
+        data_part, source_url_part, source_document_part, file_part = messages[-1].parts
         assert isinstance(data_part, DataUIPart)
         assert data_part.type == "data-progress"
         assert data_part.id == "data-1"
@@ -229,6 +266,18 @@ class TestAccumulateUIMessageChunksToUIMessages:
         assert source_document_part.filename == "document.txt"
         assert isinstance(file_part, FileUIPart)
         assert file_part.url == "data:text/plain;base64,aGk="
+
+    async def test_error_chunks_pair_with_durable_data_error_parts(self) -> None:
+        messages = [
+            message
+            async for message in read_ui_message_stream(
+                stream=iter_chunks_with_error_parts(
+                    _iter_chunks([ErrorChunk(error_text="subagent failed")])
+                )
+            )
+        ]
+
+        [error_part] = messages[-1].parts
         assert isinstance(error_part, DataUIPart)
         assert error_part.type == "data-error"
         assert error_part.data == {"errorText": "subagent failed"}

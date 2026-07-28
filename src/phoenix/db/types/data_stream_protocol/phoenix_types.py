@@ -7,10 +7,22 @@ from pydantic import ConfigDict, Field, StringConstraints, TypeAdapter, model_va
 
 from ._models import CamelBaseModel
 from .provider_metadata import ToolCallCallbackProviderMetadata
-from .request_types import UIMessage
+from .request_types import DataUIPart, UIMessage
 
 _PHOENIX_PROVIDER_METADATA_KEY = "phoenix"
 _ToolCallCallbackProviderMetadataAdapter = TypeAdapter(ToolCallCallbackProviderMetadata)
+
+
+class AgentErrorData(CamelBaseModel):
+    """Payload of the durable ``data-error`` part persisted for protocol errors."""
+
+    error_text: str
+
+
+_DATA_PART_PAYLOAD_TYPES: dict[str, type[CamelBaseModel]] = {
+    "data-error": AgentErrorData,
+}
+"""Payload schemas for the data part types allowed in persisted messages."""
 
 
 class AssistantMessageMetadataUsageTokens(CamelBaseModel):
@@ -82,4 +94,15 @@ class PhoenixUIMessage(UIMessage):
             if phoenix_metadata is None:
                 continue
             _ToolCallCallbackProviderMetadataAdapter.validate_python(phoenix_metadata)
+        return self
+
+    @model_validator(mode="after")
+    def _validate_data_parts(self) -> "PhoenixUIMessage":
+        for part in self.parts:
+            if not isinstance(part, DataUIPart):
+                continue
+            payload_type = _DATA_PART_PAYLOAD_TYPES.get(part.type)
+            if payload_type is None:
+                raise ValueError(f"Unsupported data part type: {part.type!r}")
+            payload_type.model_validate(part.data)
         return self

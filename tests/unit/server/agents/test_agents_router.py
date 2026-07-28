@@ -49,11 +49,10 @@ from phoenix.db.types.data_stream_protocol import (
     TurnTraceContext,
     UIMessage,
 )
-from phoenix.server.agents.data_stream_protocol import (
-    accumulate_ui_message_chunks_to_ui_messages,
-)
 from phoenix.server.agents.pydantic_ai import OpenInferenceModelWrapper
 from phoenix.server.agents.session_titles import MAX_AGENT_SESSION_TITLE_LENGTH
+from phoenix.server.agents.ui_message_stream import iter_chunks_with_error_parts
+from phoenix.server.agents.vercel_ui_message_stream import read_ui_message_stream
 from phoenix.server.api.helpers.agent_sessions import TURN_LOCK_STALENESS
 from phoenix.server.api.routers.agents import (
     _build_message_metadata_chunk,
@@ -202,7 +201,9 @@ async def _accumulate_streamed_assistant_message(
                 yield model.model_validate(chunk)
 
     latest_message: UIMessage | None = None
-    async for message in accumulate_ui_message_chunks_to_ui_messages(_iter_chunks()):
+    async for message in read_ui_message_stream(
+        stream=iter_chunks_with_error_parts(_iter_chunks())
+    ):
         latest_message = message
     assert latest_message is not None
     return latest_message.model_dump(mode="json", by_alias=True, exclude_none=True)
